@@ -1,0 +1,163 @@
+trigger: none
+
+pool: 
+  name: 'Chikara_Agent_Pool'
+
+parameters:
+  - name: runInit
+    displayName: "Run Terraform Init?"
+    type: boolean
+    default: true
+
+  - name: runFmt
+    displayName: "Run Terraform Fmt?"
+    type: boolean
+    default: true
+
+  - name: runValidate
+    displayName: "Run Terraform Validate?"
+    type: boolean
+    default: true
+
+  - name: runPlan
+    displayName: "Run Terraform Plan?"
+    type: boolean
+    default: true
+
+  - name: runScan
+    displayName: "Run Terraform Scan?"
+    type: boolean
+    default: true
+
+  - name: runApply
+    displayName: "Run Terraform Apply?"
+    type: boolean
+    default: false   # default off rakha hai, user manually select kare
+
+variables: 
+  config_path: '$(System.DefaultWorkingDirectory)/Jeeva_App'
+
+jobs:
+
+# ---------------- JOB 1: Init + Fmt + Validate ----------------
+- job: Init_Fmt_Validate
+  displayName: "Terraform Init + Fmt + Validate"
+  pool:
+    name: 'Chikara_Agent_Pool'
+  steps:
+  - task: TerraformInstaller@1
+    displayName: Terraform Install Karna
+    inputs:
+      terraformVersion: 'latest'
+
+  - task: TerraformTask@5
+    displayName: Terraform Init Karna
+    condition: eq('${{ parameters.runInit }}', true)
+    inputs:
+      provider: 'azurerm'
+      command: 'init'
+      workingDirectory: '$(config_path)'
+      backendServiceArm: 'Chikara-WIF'
+      backendAzureRmStorageAccountName: 'stgchikara'
+      backendAzureRmContainerName: 'chikaratfstate'
+      backendAzureRmKey: 'terraform.tfstate'
+
+  - task: TerraformTask@5
+    displayName: Terraform FMT Karna
+    condition: eq('${{ parameters.runFmt }}', true)
+    inputs:
+      provider: 'azurerm'
+      command: 'custom'
+      workingDirectory: '$(config_path)'
+      outputTo: 'console'
+      customCommand: 'fmt'
+      environmentServiceNameAzureRM: 'Chikara-WIF'
+
+  - task: TerraformTask@5
+    displayName: Terraform Validate Karna
+    condition: eq('${{ parameters.runValidate }}', true)
+    inputs:
+      provider: 'azurerm'
+      command: 'validate'
+      workingDirectory: '$(config_path)'
+
+# ---------------- JOB 2: Plan ----------------
+- job: Terraform_Plan
+  displayName: "Terraform Plan"
+  dependsOn: Init_Fmt_Validate
+  condition: eq('${{ parameters.runPlan }}', true)
+  pool:
+    name: 'Chikara_Agent_Pool'
+  steps:
+
+  - task: TerraformTask@5
+    inputs:
+      provider: 'azurerm'
+      command: 'init'
+      workingDirectory: '$(System.DefaultWorkingDirectory)/Jeeva_App'
+      backendServiceArm: 'Chikara-WIF'
+      backendAzureRmStorageAccountName: 'stgchikara'
+      backendAzureRmContainerName: 'chikaratfstate'
+      backendAzureRmKey: 'terraform.tfstate'
+      
+  - task: TerraformTask@5
+    inputs:
+      provider: 'azurerm'
+      command: 'plan'
+      workingDirectory: '$(config_path)'
+      environmentServiceNameAzureRM: 'Chikara-WIF'
+
+- job: Terraform_Scan
+  displayName: "Terraform Scan"
+  condition: eq('${{ parameters.runPlan }}', true)
+  pool:
+    name: 'Chikara_Agent_Pool'
+  steps:
+  - task: tfsec@1
+    inputs:
+      version: 'v1.26.0'
+      dir: '$(System.DefaultWorkingDirectory)/Jeeva_App'
+
+# ---------------- JOB 3: Manual Validation ----------------
+- job: Manual_Approval
+  displayName: "Manual Approval Before Apply"
+  dependsOn: Terraform_Plan
+  condition: and(succeeded(), eq('${{ parameters.runApply }}', true))   # Plan success + runApply true
+  pool: server   # server pool kyunki isko agent ki jarurat nahi
+  steps:
+  - task: ManualValidation@0
+    displayName: "Manual Approval Required"
+    timeoutInMinutes: 60
+    inputs:
+      notifyUsers: |
+        user1@yourdomain.com
+        user2@yourdomain.com
+      instructions: 'Please review the Terraform Plan output and approve to continue with Apply.'
+
+# ---------------- JOB 4: Apply ----------------
+- job: Terraform_Apply
+  displayName: "Terraform Apply"
+  dependsOn: Manual_Approval
+  condition: succeeded()   # Manual Approval success hone par hi chalega
+  pool:
+    name: 'Chikara_Agent_Pool'
+  steps:
+
+  - task: TerraformTask@5
+    inputs:
+      provider: 'azurerm'
+      command: 'init'
+      workingDirectory: '$(System.DefaultWorkingDirectory)/Jeeva_App'
+      backendServiceArm: 'Chikara-WIF'
+      backendAzureRmStorageAccountName: 'stgchikara'
+      backendAzureRmContainerName: 'chikaratfstate'
+      backendAzureRmKey: 'terraform.tfstate'
+
+  - task: TerraformTask@5
+    displayName: Terraform Apply Karna
+    inputs:
+      provider: 'azurerm'
+      command: 'apply'
+      workingDirectory: '$(config_path)'
+      commandOptions: '--auto-approve'
+      environmentServiceNameAzureRM: 'Chikara-WIF'
